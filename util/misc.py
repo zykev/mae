@@ -322,15 +322,20 @@ def load_init_checkpoint(args, model_without_ddp):
     checkpoint = torch.load(args.init_checkpoint, map_location='cpu')
     state_dict = checkpoint['model'] if 'model' in checkpoint else checkpoint
 
-    pos_embed_key = 'pos_embed'
-    if pos_embed_key in state_dict and pos_embed_key in model_without_ddp.state_dict():
-        src = state_dict[pos_embed_key]
-        dst = model_without_ddp.state_dict()[pos_embed_key]
-        if src.shape != dst.shape:
-            print(f"init_checkpoint: resizing pos_embed {tuple(src.shape)} -> {tuple(dst.shape)}")
-            src = _resize_pos_embed(src, dst.shape)
-            state_dict = dict(state_dict)
-            state_dict[pos_embed_key] = src
+    # 官方 MAE 权重是 224 网格（197 = 16x16 + cls）。模型按 --input_size 建成 448 时，
+    # encoder 与 decoder 的固定 sin-cos 位置编码都变长（785 = 28x28 + 1），两处都要插值，
+    # 否则 strict=False 也会因 size mismatch 直接报错。
+    target_state = model_without_ddp.state_dict()
+    resized = {}
+    for pos_embed_key in ('pos_embed', 'decoder_pos_embed'):
+        if pos_embed_key in state_dict and pos_embed_key in target_state:
+            src = state_dict[pos_embed_key]
+            dst_shape = target_state[pos_embed_key].shape
+            if src.shape != dst_shape:
+                print(f"init_checkpoint: resizing {pos_embed_key} {tuple(src.shape)} -> {tuple(dst_shape)}")
+                resized[pos_embed_key] = _resize_pos_embed(src, dst_shape)
+    if resized:
+        state_dict = {**state_dict, **resized}
 
     model_without_ddp.load_state_dict(state_dict, strict=False)
     print("Loaded init checkpoint (weights only) %s" % args.init_checkpoint)

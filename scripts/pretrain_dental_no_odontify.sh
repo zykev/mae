@@ -76,7 +76,15 @@ export CUDA_VISIBLE_DEVICES
 MASTER_PORT="${MASTER_PORT:-29531}"
 
 # 训练输入分辨率（与 ours full_canvas=448 统一）；ViT 全局注意力 O(n^2)，
-# 448 下 patch token 为 28x28=784（224 时 196），batch_size 已相应调小（224 时为 64）
+# 448 下 patch token 为 28x28=784（224 时 196）。
+# 批次（2026-11-25 实测，24 GiB 卡，AMP）：bs=16 峰值 4.7 GiB / 129 img/s，
+#   bs=32 7.8 GiB / 146，bs=48 10.9 / 153，bs=64 14.0 / 156，bs=96 20.3 / 163。
+#   原配置 bs=16 + accum_iter=2（等效 128）每卡只用 6.5 GiB 且 step 耗时 358 ms
+#   （纯计算仅 124 ms），大量时间耗在每步开销上，因此改为 bs=64 + accum=1。
+#   4 卡等效批次 = 64*1*4 = 256 → lr 由 blr 自动算成 256/256*1e-4 = 1e-4（原为 5e-5）。
+BATCH_SIZE="${BATCH_SIZE:-64}"
+ACCUM_ITER="${ACCUM_ITER:-1}"
+NUM_WORKERS="${NUM_WORKERS:-16}"
 INPUT_SIZE="${INPUT_SIZE:-448}"
 
 # 数据根目录兼容：优先 .datasets/intraoral，找不到（挂载点缺失 / 符号链接失效）时
@@ -112,6 +120,7 @@ EXTRA_ARGS="$@"
 
 cd "${MAE_ROOT}"
 echo "[pretrain_dental_no_odontify] GPUS=${CUDA_VISIBLE_DEVICES} NUM_GPUS=${NUM_GPUS}"
+echo "[pretrain_dental_no_odontify] BATCH_SIZE=${BATCH_SIZE} ACCUM_ITER=${ACCUM_ITER} NUM_WORKERS=${NUM_WORKERS} (effective batch = $((BATCH_SIZE * ACCUM_ITER * NUM_GPUS)))"
 echo "[pretrain_dental_no_odontify] DATA_ROOT=${DATA_ROOT}"
 echo "[pretrain_dental_no_odontify] SPLIT_JSON=${SPLIT_JSON}"
 echo "[pretrain_dental_no_odontify] OUTPUT_DIR=${OUTPUT_DIR}"
@@ -123,9 +132,10 @@ echo "[pretrain_dental_no_odontify] MASTER_PORT=${MASTER_PORT}"
 # --save_freq 10 对齐。50 epoch 下产出 checkpoint-0/10/20/30/40.pth + 末轮 checkpoint-49.pth
 # （mae 文件名不补零）。重建可视化也随之间隔 10 epoch（每类 8 张，开销可忽略）。
 torchrun --nproc_per_node="${NUM_GPUS}" --master_port="${MASTER_PORT}" main_pretrain.py \
-    --accum_iter 2 \
+    --accum_iter "${ACCUM_ITER}" \
     --input_size "${INPUT_SIZE}" \
-    --batch_size 16 \
+    --batch_size "${BATCH_SIZE}" \
+    --num_workers "${NUM_WORKERS}" \
     --model mae_vit_base_patch16 \
     --epochs 50 \
     --warmup_epochs 5 \

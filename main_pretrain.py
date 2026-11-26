@@ -387,7 +387,10 @@ def main(args):
     )
     
     # define the model
-    model = models_mae.__dict__[args.model](norm_pix_loss=args.norm_pix_loss)
+    # img_size 必须跟着 --input_size（默认 448），否则 timm PatchEmbed 会在 forward 里
+    # 断言 "Input height (448) doesn't match model (224)"，而 pos_embed 也会停在 16x16。
+    model = models_mae.__dict__[args.model](
+        norm_pix_loss=args.norm_pix_loss, img_size=args.input_size)
 
     model.to(device)
 
